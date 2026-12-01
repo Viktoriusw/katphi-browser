@@ -20,10 +20,11 @@ import logging
 import os
 import platform
 import re
+import threading
 import socket
 import sys
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
                                QMessageBox, QPlainTextEdit, QVBoxLayout)
@@ -135,11 +136,18 @@ def build_payload(description: str, log_text: str) -> dict:
 
 
 class _Sender(QObject):
+    """Envía el informe en un hilo de Python (no un QThread hijo del diálogo: si el
+    diálogo se cerraba con el envío en curso, Qt destruía el hilo en marcha y el
+    navegador se cerraba). La señal llega al diálogo por conexión en cola; si el
+    diálogo ya no existe, Qt la descarta."""
     finished = Signal(bool, str)    # ok, id del informe o mensaje de error
 
     def __init__(self, payload: dict):
         super().__init__()
         self.payload = payload
+
+    def start(self):
+        threading.Thread(target=self.run, name="katphi-bug-report", daemon=True).start()
 
     def run(self):
         try:
@@ -173,8 +181,11 @@ class BugReportDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(tr("Informar de un error a Katphi"))
         self.setMinimumSize(720, 560)
-        self._thread = None
+        self._sending = False
+        self._sender = None
         self._raw_log = read_last_log()
+        # Anonimizar el log una sola vez (antes se repetía dos veces por tecla)
+        self._log_redacted = redact(self._raw_log)[-MAX_LOG_CHARS:] if self._raw_log else ""
         self.report_id = ""
 
         layout = QVBoxLayout(self)
@@ -207,7 +218,13 @@ class BugReportDialog(QDialog):
         self.preview.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.preview.setFont(QFont("Monospace", 9))
         layout.addWidget(self.preview, 1)
-        self.description.textChanged.connect(self._refresh_preview)
+        # Vista previa con retardo: no regenerar cientos de KB en cada tecla
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(400)
+        self._preview_timer.timeout.connect(self._refresh_preview)
+        self.description.textChanged.connect(self._preview_timer.start)
+        self.description.textChanged.connect(self._update_send)
 
         self.consent = QCheckBox(tr("He revisado el contenido y quiero enviarlo a Katphi"))
         layout.addWidget(self.consent)
@@ -229,8 +246,9 @@ class BugReportDialog(QDialog):
         self._refresh_preview()
 
     def payload(self) -> dict:
-        log_text = self._raw_log if self.include_log.isChecked() else ""
-        return build_payload(self.description.toPlainText(), log_text)
+        p = build_payload(self.description.toPlainText(), "")
+        p["log"] = self._log_redacted if self.include_log.isChecked() else ""
+        return p
 
     def _refresh_preview(self):
         p = self.payload()
@@ -239,9 +257,9 @@ class BugReportDialog(QDialog):
         self._update_send()
 
     def _update_send(self):
-        p = self.payload()
-        has_content = bool(p["description"].strip() or p["log"].strip())
-        self.send_btn.setEnabled(self.consent.isChecked() and has_content and self._thread is None)
+        has_content = bool(self.description.toPlainText().strip()
+                           or (self.include_log.isChecked() and self._log_redacted.strip()))
+        self.send_btn.setEnabled(self.consent.isChecked() and has_content and not self._sending)
 
     def _send(self):
         if not self.consent.isChecked():
@@ -249,16 +267,13 @@ class BugReportDialog(QDialog):
         payload = self.payload()
         self.status.setText(tr("Enviando…"))
         self.send_btn.setEnabled(False)
-        self._thread = QThread(self)
+        self._sending = True
         self._sender = _Sender(payload)
-        self._sender.moveToThread(self._thread)
-        self._thread.started.connect(self._sender.run)
-        self._sender.finished.connect(self._on_finished)
-        self._sender.finished.connect(self._thread.quit)
-        self._thread.start()
+        self._sender.finished.connect(self._on_finished, Qt.QueuedConnection)
+        self._sender.start()
 
     def _on_finished(self, ok: bool, info: str):
-        self._thread = None
+        self._sending = False
         if ok:
             self.report_id = info
             QMessageBox.information(

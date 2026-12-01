@@ -18,6 +18,7 @@ from PySide6.QtCore import Qt, QTimer, Signal, QUrl, QSize
 from PySide6.QtGui import QDesktopServices, QIcon
 from base_panel import BasePanel, ICONS_AVAILABLE, resolve_icon_path, build_strip_icon
 from unified_plugin_manager import UnifiedPluginManager, PluginInfo, PluginAccessInfo, PluginAccessLevel
+from plugin_policy import is_free_plugin
 
 logger = logging.getLogger(__name__)
 
@@ -478,6 +479,8 @@ class UnifiedPluginPanel(BasePanel):
         trial = self._trial_for(plugin_info.id) if access_info.is_licensed else None
         if trial:
             self._set_colored_item(row, 1, tr("Prueba ({value}d)", value=trial.get('days_remaining', 0)), "warning")
+        elif is_free_plugin(plugin_info.id):
+            self._set_colored_item(row, 1, tr("Gratis"), "text_secondary")
         elif access_info.access_level == PluginAccessLevel.PREMIUM:
             self._set_colored_item(row, 1, "Premium", "success")
         elif access_info.access_level == PluginAccessLevel.TRIAL:
@@ -667,8 +670,8 @@ class UnifiedPluginPanel(BasePanel):
         layout.setContentsMargins(0, 0, 0, 0)
 
         access_info = self.plugin_manager.get_plugin_access(plugin_info.id)
-        is_free = access_info.access_level == PluginAccessLevel.FREE
-        has_subscription = access_info.access_level in [PluginAccessLevel.PREMIUM, PluginAccessLevel.TRIAL]
+        is_free = is_free_plugin(plugin_info.id) or access_info.access_level == PluginAccessLevel.FREE
+        has_subscription = not is_free and access_info.access_level in [PluginAccessLevel.PREMIUM, PluginAccessLevel.TRIAL]
         is_installed = self.plugin_manager.is_plugin_installed(plugin_info.id)
 
         container = QFrame()

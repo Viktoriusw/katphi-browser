@@ -18,7 +18,7 @@ import sys
 # dentro los plugins de Katphi Net). Un plugin que no esté aquí, diga lo que diga
 # su plugin_info.json, necesita licencia del backend.
 FREE_PLUGIN_IDS = frozenset({
-    "themes", "split_view", "voice_control", "office_viewer", "adblock",
+    "themes", "split_view", "voice_control", "office_viewer", "adblock", "translator",
     "scraping", "proxy", "seo_analyzer", "pentesting_tool", "ai_live_ide",
     "office_suite", "containers", "katphi_sync",
     "katphi_tv", "katphi_chat", "katphi_files",

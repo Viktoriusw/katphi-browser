@@ -603,12 +603,19 @@ class UnifiedPluginManager(QObject):
         # cualquiera puede editarlo para marcar como gratuito un plugin premium.
         if is_free_plugin(plugin_id):
             logger.info(tr("Plugin {plugin_id} access granted: Free plugin (no auth required)", plugin_id=plugin_id))
+            # Acceso completo: los plugins (AI Live IDE, Scraping...) activan sus
+            # funciones solo con nivel "premium"/"trial" y comprueban cada función
+            # contra features_available. Con FREE + lista vacía quedaban bloqueados
+            # ("Sin licencia") aunque sean gratuitos. La UI que quiera mostrar
+            # "Gratis" debe usar is_free_plugin(), no el access_level.
+            config = self.plugin_configs_data.get(plugin_id, {})
             return PluginAccessInfo(
                 plugin_id=plugin_id,
-                plugin_name=plugin_id,
-                access_level=PluginAccessLevel.FREE,
-                is_licensed=True,  # Free plugins are "licensed" by default
-                features_available=[]
+                plugin_name=config.get("name", plugin_id),
+                access_level=PluginAccessLevel.PREMIUM,
+                is_licensed=True,
+                features_available=list(config.get("free_features", []))
+                + list(config.get("premium_features", []))
             )
         if not self.auth_manager:
             logger.warning(tr("Plugin {plugin_id} access denied: No auth manager", plugin_id=plugin_id))
@@ -718,6 +725,8 @@ class UnifiedPluginManager(QObject):
     def can_access_feature(self, plugin_id: str, feature: str) -> bool:
         """Verificar si el usuario puede acceder a una característica específica"""
 
+        if is_free_plugin(plugin_id):
+            return True
         access_info = self.get_plugin_access(plugin_id)
 
         return feature in access_info.features_available
@@ -726,7 +735,7 @@ class UnifiedPluginManager(QObject):
 
         access_info = self.get_plugin_access(plugin_id)
 
-        if feature in access_info.features_available:
+        if is_free_plugin(plugin_id) or feature in access_info.features_available:
             self.access_granted.emit(plugin_id)
 
             return True

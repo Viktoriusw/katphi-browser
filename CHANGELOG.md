@@ -1,5 +1,28 @@
 # Cambios
 
+## 3.6.3 — Plugins gratuitos sin bloqueos, traductor local y reportes estables
+
+### Plugins gratuitos
+
+- Corregido: desde que todos los plugins son gratuitos, AI Live IDE mostraba «Sin licencia»
+  y bloqueaba el chat, los paneles de Scraping y Proxy salían deshabilitados y SEO Analyzer
+  se abría en el modo limitado. El núcleo daba a los plugins gratuitos el nivel `free` sin
+  funciones, y los plugins solo se activan con `premium`/`trial`. Ahora los plugins
+  oficiales gratuitos tienen acceso completo; la tienda sigue mostrándolos como «Gratis».
+
+### Katphi Translator
+
+- Nuevo plugin gratuito **Katphi Translator** (incluido en los paquetes): traducción de
+  páginas en el propio equipo, sin enviar el texto a ningún servidor, con los modelos de
+  Firefox Translations (Bergamot).
+
+### Informar de un error
+
+- Corregido: el navegador se cerraba al terminar de enviar un informe o al cerrar el
+  diálogo durante el envío (el hilo de envío se destruía en marcha).
+- Corregido: el diálogo iba lento al escribir; el log se anonimizaba de nuevo con cada
+  tecla. Ahora se anonimiza una vez y la vista previa se actualiza al dejar de escribir.
+
 ## 3.6.2 — Bloqueador de anuncios nuevo e interfaz en inglés
 
 ### Bloqueador de anuncios

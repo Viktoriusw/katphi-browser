@@ -120,7 +120,7 @@ project_datas = [
 ]
 
 # Edición gratuita: el paquete solo puede llevar los plugins gratuitos.
-_FREE_PLUGINS = {'themes', 'split_view', 'voice_control', 'office_viewer', 'adblock'}
+_FREE_PLUGINS = {'themes', 'split_view', 'voice_control', 'office_viewer', 'adblock', 'translator'}
 _bundled = {d for d in os.listdir('plugins')
             if os.path.isdir(os.path.join('plugins', d)) and d != '__pycache__'}
 if _bundled - _FREE_PLUGINS:
