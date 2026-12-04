@@ -29,7 +29,7 @@ def is_private_mode() -> bool:
 
 APP_NAME = "Katphi"
 APP_TITLE = "Katphi Browser"
-APP_VERSION = "3.6.3"
+APP_VERSION = "3.6.4"
 APP_VENDOR = "Katphi"
 APP_ORGANIZATION = "Katphi"
 

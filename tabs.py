@@ -486,15 +486,47 @@ class DetachedTabWidget(QTabWidget):
 
     def _stack(self):
         if self._inner_stack is None:
-            self._inner_stack = self.findChild(QStackedWidget)
+            # Solo el stack PROPIO del QTabWidget (hijo directo, nombre interno
+            # de Qt); findChild recursivo podría devolver un stack de una página.
+            st = self.findChild(
+                QStackedWidget, "qt_tabwidget_stackedwidget",
+                Qt.FindChildOption.FindDirectChildrenOnly,
+            )
+            if st is None:
+                st = self.findChild(
+                    QStackedWidget, "", Qt.FindChildOption.FindDirectChildrenOnly
+                )
+            if st is not None:
+                # QTabWidget::setUpLayout() recoloca el stack (reservando el
+                # hueco de la barra reparentada) desde muchos caminos internos
+                # —tabInserted/tabRemoved, cambio de estilo, cambio de título—
+                # que no generan Resize/LayoutRequest en este widget. Vigilamos
+                # el propio stack: cualquier setGeometry de Qt produce Move/Resize.
+                st.installEventFilter(self)
+            self._inner_stack = st
         return self._inner_stack
 
     def _fit_stack(self):
         if not self._bar_detached:
             return
         st = self._stack()
-        if st is not None:
+        if st is not None and st.geometry() != self.rect():
             st.setGeometry(self.rect())
+
+    def eventFilter(self, obj, event):
+        if (
+            self._bar_detached
+            and obj is self._inner_stack
+            and event.type() in (QEvent.Type.Move, QEvent.Type.Resize)
+            and obj.geometry() != self.rect()
+        ):
+            if not getattr(self, "_fitting", False):
+                self._fitting = True
+                try:
+                    self._fit_stack()
+                finally:
+                    self._fitting = False
+        return super().eventFilter(obj, event)
 
     def _reassert_bar_layout(self):
         """

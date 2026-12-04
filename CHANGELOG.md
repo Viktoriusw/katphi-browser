@@ -1,5 +1,13 @@
 # Cambios
 
+## 3.6.4 — Sin franja vacía sobre las páginas
+
+- Corregido: al navegar, cambiar el título de una pestaña o cerrarla, aparecía una franja
+  vacía entre la barra de navegación y la página, que se quedaba hasta redimensionar la
+  ventana. El `QTabWidget` volvía a reservar el hueco de su barra de pestañas (que vive
+  en la fila superior); ahora el contenedor de páginas se reajusta cada vez que Qt lo
+  recoloca.
+
 ## 3.6.3 — Plugins gratuitos sin bloqueos, traductor local y reportes estables
 
 ### Plugins gratuitos
