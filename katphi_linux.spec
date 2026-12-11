@@ -164,6 +164,10 @@ app_hiddenimports = [
     'locales',
     'locales.en',
     'locales.es',
+    # Asistente 3.6.5: herramientas de plugins, de página y del navegador
+    'assistant_tools',
+    'page_tools',
+    'browser_tools',
     # Stdlib usados por reflexión
     'importlib.util',
     'importlib.metadata',
@@ -189,6 +193,7 @@ app_hiddenimports = [
     # Usados solo por plugins (se empaquetan como datos y PyInstaller no los analiza)
     'wave',          # voice_control
     'array',         # voice_control
+    'unicodedata',   # voice_control, translator, themes (órdenes del asistente)
     'struct',        # katphi_tv
     'socket',
     'ipaddress',
