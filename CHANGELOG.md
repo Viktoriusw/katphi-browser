@@ -1,5 +1,41 @@
 # Cambios
 
+## 3.6.5 — Katphi por voz e importación de contraseñas
+
+### Control por voz dentro del asistente
+
+- El micrófono está ahora en el propio chat del asistente de IA (junto al botón de
+  enviar) y sus ajustes en la pestaña «Voz»; ya no hay un panel aparte.
+- Manos libres: palabra de activación, grabación continua y tonos de aviso. Katphi no
+  habla: reconoce lo que dices y el asistente responde por escrito en el chat.
+- Correos y símbolos dictados («x arroba proton punto me» → x@proton.me).
+
+### El asistente maneja el navegador y los plugins
+
+- Nuevo registro de herramientas: cada plugin puede ofrecer sus órdenes al asistente
+  (Translator, AdBlock, Split View, Temas, Containers, Katphi Sync, Katphi Chat, Files
+  y TV, además de Scraping, SEO y Office).
+- Órdenes directas sin modelo de IA para lo más habitual, y confirmación (sí/no) antes
+  de acciones que salen del equipo.
+- Páginas: «muestra números» y clic por número, dictado en campos, rellenar
+  formularios enteros, leer la página por apartados en el chat y buscar con el buscador
+  propio de la web (Amazon, Wikipedia, tiendas...).
+- «Extrae todos los productos»: detecta las fichas de producto de la página y las
+  guarda en Excel, CSV o JSON en Descargas en un solo paso, con fotos, títulos y precios
+  completos.
+- Sin modelo de IA configurado, el aviso sale en el chat en lugar de una ventana.
+
+### Contraseñas
+
+- Nuevo botón **Importar** en el gestor de contraseñas: importa el CSV exportado desde
+  Firefox, Chrome, Edge, Safari o Bitwarden.
+
+### Plugins incluidos
+
+- Katphi AdBlock 1.0.1, Katphi Translator 1.0.1, Split View 2.1.2 y Temas 2.0.2:
+  órdenes para el asistente.
+- Control por voz 1.2.0.
+
 ## 3.6.4 — Sin franja vacía sobre las páginas
 
 - Corregido: al navegar, cambiar el título de una pestaña o cerrarla, aparecía una franja

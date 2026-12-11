@@ -56,7 +56,11 @@ except ImportError:
 from scrapelio_client import (ScrapelioSearchWorker, format_results_for_llm, report_click,
                               report_recommended, web_search_url)
 from browser_actions import BrowserActions, parse_direct_command, TAG_VALUES, CLOSE_INTENT_RE
-from plugin_tools import PluginTools, PLUGIN_NAMES, TAGS as PLUGIN_TAGS
+from plugin_tools import PluginTools, TAGS as PLUGIN_TAGS
+from assistant_tools import (AssistantToolRegistry, PendingConfirmation, parse_confirmation,
+                             CORE_TAGS, make_spec)
+from browser_tools import BrowserTools
+from page_tools import PageTools
 
 SYSTEM_PROMPT_BROWSER = """You are the AI copilot of the Katphi web browser. You help the user navigate, search and discover content, in the user's language.
 
@@ -175,6 +179,9 @@ class ChatPanelSafe(BasePanel):
     reply_finished = Signal(str)
     # Avisos breves para el usuario: confirmaciones de acciones, resultados, errores
     notice = Signal(str)
+    # Aviso que no responde a nada que haya pedido el usuario (mensaje nuevo, descarga...):
+    # el control por voz lo lee si está en manos libres
+    announcement = Signal(str)
     # True mientras el asistente está ocupado (LLM o búsqueda en curso)
     busy_changed = Signal(bool)
 
@@ -282,6 +289,15 @@ class ChatPanelSafe(BasePanel):
         self.browser_actions = BrowserActions(self.window)
         # Plugins premium que puede usar el asistente (Scraping, SEO, Office)
         self.plugin_tools = PluginTools(self.window, self)
+        # Registro de herramientas: las integradas y las que declare cualquier plugin
+        # con get_assistant_tools() (ver assistant_tools.py)
+        # Funciones del navegador y control de la página sin manos (voz)
+        self.browser_tools = BrowserTools(self.window)
+        self.page_tools = PageTools(self.window)
+        self.assistant_tools = AssistantToolRegistry(
+            self.window, self._builtin_tool_specs, always_known=PLUGIN_TAGS)
+        self.assistant_tools.set_fallback(self.plugin_tools.run)
+        self._pending_confirm = None          # acción a la espera de «sí» o «no»
 
         # Helio: conectar auto-contexto tras construir la UI
         QTimer.singleShot(2000, self._helio_connect_auto_context)
@@ -1936,7 +1952,8 @@ class ChatPanelSafe(BasePanel):
             <li><strong>SEO Analyzer:</strong> "analiza el SEO de esta página", "¿qué palabras clave tiene?", "exporta el informe en PDF"</li>
             <li><strong>Katphi Office:</strong> "pon los datos en una hoja de cálculo", "hazme una tabla comparativa en una hoja", "resume este documento" (with the document open in the current tab)</li>
         </ul>
-        <p>New spreadsheets are saved in your Downloads folder and opened in Katphi Office. Exports always ask where to save.</p>
+        <p>New spreadsheets, exports and reports are saved in your Downloads folder and opened in Katphi Office, without dialogs, so everything also works by voice.</p>
+        <p>Short commands such as "analiza el SEO", "exporta la selección a Excel" or "pon los datos en una hoja" work even without an AI model configured. Before an action that sends something or cannot be undone, the assistant asks first: answer "sí" or "no".</p>
 
         <h3>Advanced Settings:</h3>
         <ul>
@@ -2059,7 +2076,6 @@ class ChatPanelSafe(BasePanel):
         """Send message safely without threads"""
         message = self.message_input.toPlainText().strip()
         if not message:
-            QMessageBox.warning(self, tr("Error"), tr("Please write a message"))
             return
         # E-008: si el contexto está activado y no hay una extracción reciente de la
         # pestaña actual, se extrae ahora (asíncrono) y se reenvía el mismo mensaje.
@@ -2103,8 +2119,22 @@ class ChatPanelSafe(BasePanel):
         self.add_message_to_chat("User", message, "user")
 
         mode = self._current_assistant_mode()
+        # Origen del mensaje (submit_message): se consume aquí, tras el posible
+        # reenvío por la extracción del contexto
+        source, self._pending_source = getattr(self, "_pending_source", "text"), "text"
+
+        # Respuesta a una pregunta de confirmación («¿Envío el mensaje?» -> «sí»)
+        if self._handle_pending_confirmation(message):
+            self.message_input.clear()
+            return
 
         # Comandos interactivos del navegador (funcionan incluso sin servidor LLM)
+        # Por voz, una orden ("atrás", "abre el segundo") va antes que el modo
+        # Búsqueda/Abrir: si no, se buscaría "atrás" en vez de volver atrás
+        if source == "voice" and mode in ("search", "open"):
+            if self._try_handle_browser_command(message):
+                self.message_input.clear()
+                return
         if mode == "search":
             if self._try_handle_browser_command(f'busca {message}'):
                 self.message_input.clear()
@@ -2116,22 +2146,12 @@ class ChatPanelSafe(BasePanel):
         if self._try_handle_browser_command(message):
             self.message_input.clear()
             return
-        if self.llm_config.provider == PROVIDER_LOCAL and not self.llm_config.local_url:
-            QMessageBox.warning(self, tr("Error"), tr("Configura la URL del servidor en la pestaña Settings"))
-            return
-        if self.llm_config.provider == PROVIDER_LLMAPI and not self.llm_config.llmapi_key:
-            QMessageBox.warning(self, tr("Error"), tr("Introduce tu API key de llmapi.ai en la pestaña Settings"))
-            return
-        if self.llm_config.provider == PROVIDER_ANTHROPIC and not self.llm_config.anthropic_key:
-            QMessageBox.warning(self, tr("Error"), tr("Introduce tu API key de Anthropic en la pestaña Settings (sk-ant-...)"))
-            return
-        if self.llm_config.provider == PROVIDER_HUGGINGFACE and not self.llm_config.huggingface_key:
-            QMessageBox.warning(self, tr("Error"), tr("Introduce tu token de HuggingFace en la pestaña Settings (hf_...)"))
-            return
-        if (self.llm_config.provider in OPENAI_COMPAT_PROVIDERS
-                and not self.llm_config.compat_key(self.llm_config.provider)):
-            label = OPENAI_COMPAT_PROVIDERS[self.llm_config.provider]["label"]
-            QMessageBox.warning(self, tr("Error"), tr("Introduce tu API key de {label} en la pestaña Settings", label=label))
+        missing = self._llm_missing_message()
+        if missing:
+            # Sin ventana modal: el aviso queda en el chat y el control por voz lo lee
+            self.message_input.clear()
+            self._notify(missing + " " + tr("Mientras tanto puedes usar órdenes directas, como "
+                                             "«atrás», «busca…» o «analiza el SEO»."), False)
             return
         # Clear input
         self.message_input.clear()
@@ -2193,7 +2213,7 @@ class ChatPanelSafe(BasePanel):
             elif mode == "session":
                 system_prompt = SYSTEM_PROMPT_NAV_ANALYST
             else:
-                system_prompt += self.plugin_tools.prompt_section() + self._browser_state_note()
+                system_prompt += self.assistant_tools.prompt_section() + self._browser_state_note()
             # Conversación persistente: incluir últimos turnos
             history_window = self.session_messages[-10:] if self.session_messages else []
             messages = [{"role": "system", "content": system_prompt}] + history_window + [
@@ -2300,13 +2320,19 @@ class ChatPanelSafe(BasePanel):
         self._restore_send_button()
         self._stop_activity()
 
-    # Etiquetas de acción que el LLM escribe para controlar el navegador
-    _ACTION_TAG_RE = re.compile(r"<(search|open|nav|tab|scroll|find|zoom|scrape|seo|office)>\s*(.*?)\s*</\1>",
-                                re.IGNORECASE | re.DOTALL)
-    # Etiqueta aún abierta durante el streaming (se oculta hasta que se cierre)
-    _PARTIAL_TAG_RE = re.compile(r"<(?:search|open|nav|tab|scroll|find|zoom|scrape|seo|office)>(?:(?!</).)*$"
-                                 r"|<[a-z/]{0,7}$",
-                                 re.IGNORECASE | re.DOTALL)
+    def _tag_regexes(self):
+        """Etiquetas de acción que el LLM escribe para controlar el navegador: las del
+        navegador y las de los plugins cargados. Devuelve (completa, aún abierta)."""
+        tags = tuple(CORE_TAGS) + tuple(self.assistant_tools.tags())
+        if getattr(self, "_tag_re_key", None) != tags:
+            alt = "|".join(re.escape(t) for t in tags)
+            self._tag_re_cache = (
+                re.compile(rf"<({alt})>\s*(.*?)\s*</\1>", re.IGNORECASE | re.DOTALL),
+                # Etiqueta aún abierta durante el streaming (se oculta hasta que se cierre)
+                re.compile(rf"<(?:{alt})>(?:(?!</).)*$|<[a-z/_]{{0,17}}$", re.IGNORECASE | re.DOTALL),
+            )
+            self._tag_re_key = tags
+        return self._tag_re_cache
     _MAX_BROWSER_ACTIONS = 3  # acciones de navegación por respuesta
     _MAX_AGENT_SEARCHES = 2
     _MAX_PLUGIN_STEPS = 4      # usos de plugins encadenados por turno
@@ -2315,8 +2341,9 @@ class ChatPanelSafe(BasePanel):
         re.IGNORECASE)
 
     def _strip_action_tags(self, text: str) -> str:
-        text = self._ACTION_TAG_RE.sub("", text or "")
-        return self._PARTIAL_TAG_RE.sub("", text).strip()
+        full_re, partial_re = self._tag_regexes()
+        text = full_re.sub("", text or "")
+        return partial_re.sub("", text).strip()
 
     def _on_chat_chunk(self, chunk: str):
         """Acumula el fragmento de streaming; la animación lo va mostrando (_reveal_tick)."""
@@ -2515,7 +2542,7 @@ class ChatPanelSafe(BasePanel):
 
     def _on_chat_finished(self, full_content: str):
         """Llamado cuando el worker termina correctamente."""
-        actions = self._ACTION_TAG_RE.findall(full_content or "")
+        actions = self._tag_regexes()[0].findall(full_content or "")
         visible = self._strip_echo(self._strip_action_tags(full_content),
                                    getattr(self, "_streaming_original_message", ""))
         if not self._streaming_placeholder_added:
@@ -2540,10 +2567,13 @@ class ChatPanelSafe(BasePanel):
             else:
                 _chat_log.info(tr("Ignorado <open> sin petición del usuario: %s"), open_targets)
         self._run_llm_browser_actions(actions, original)
-        plugin_calls = [(tag.lower(), arg) for tag, arg in actions if tag.lower() in PLUGIN_TAGS]
+        tool_tags = set(self.assistant_tools.tags())
+        plugin_calls = [(tag.lower(), arg) for tag, arg in actions if tag.lower() in tool_tags]
         if plugin_calls and not self._agent_cancelled:
             if self._plugin_steps < self._MAX_PLUGIN_STEPS:
                 self._plugin_steps += 1
+                if self._ask_confirmation(*plugin_calls[0]):
+                    return
                 self._run_plugin_tool(*plugin_calls[0])
                 return
             _chat_log.info(tr("Límite de usos de plugins en este turno; ignorado <%s>"), plugin_calls[0][0])
@@ -2582,23 +2612,121 @@ class ChatPanelSafe(BasePanel):
             ok, msg = self.browser_actions.execute(tag, arg)
             self._notify(msg, ok)
 
-    def _run_plugin_tool(self, tag: str, arg: str) -> None:
-        """Ejecuta una etiqueta <scrape>/<seo>/<office> y devuelve el resultado al LLM."""
-        self._start_activity(f"Usando {PLUGIN_NAMES.get(tag, tag)}...")
+    def _run_plugin_tool(self, tag: str, arg: str, use_llm: bool = True) -> None:
+        """Ejecuta la etiqueta de un plugin y devuelve el resultado al LLM.
+        use_llm=False (orden directa sin modelo configurado): solo se avisa del resultado."""
+        self._start_activity(tr("Usando {name}...", name=self.assistant_tools.name(tag)))
 
         def done(ok: bool, message: str, feedback: str):
             if self._agent_cancelled:
                 return
             if message:
                 self._notify(message, ok)
-            if feedback:
+            if feedback and use_llm:
                 self._continue_agent(feedback, tr("Analizando el resultado..."))
                 return
+            if not use_llm and message:
+                self.session_messages.append({"role": "assistant", "content": message})
             self._restore_send_button()
             self._stop_activity()
-            self.reply_finished.emit(message)
+            # El aviso ya está escrito en el chat (y publicado con notice): no repetirlo
+            self.reply_finished.emit("")
 
-        self.plugin_tools.run(tag, arg, done)
+        self.assistant_tools.run(tag, arg, done)
+
+    # ── Órdenes directas de plugins y confirmaciones ─────────────────────────
+
+    def _builtin_tool_specs(self) -> list:
+        """Herramientas del propio navegador + Scraping/SEO/Office si están cargados."""
+        specs = [make_spec(self.page_tools.spec(), "core"), make_spec(self.browser_tools.spec(), "core")]
+        return [s for s in specs if s is not None] + self.plugin_tools.assistant_specs()
+
+    def _llm_missing_message(self):
+        """Por qué no se puede usar el LLM ahora mismo, o None si está configurado."""
+        cfg = self.llm_config
+        if cfg.provider == PROVIDER_LOCAL and not cfg.local_url:
+            return tr("Configura la URL del servidor en la pestaña Settings")
+        if cfg.provider == PROVIDER_LLMAPI and not cfg.llmapi_key:
+            return tr("Introduce tu API key de llmapi.ai en la pestaña Settings")
+        if cfg.provider == PROVIDER_ANTHROPIC and not cfg.anthropic_key:
+            return tr("Introduce tu API key de Anthropic en la pestaña Settings (sk-ant-...)")
+        if cfg.provider == PROVIDER_HUGGINGFACE and not cfg.huggingface_key:
+            return tr("Introduce tu token de HuggingFace en la pestaña Settings (hf_...)")
+        if cfg.provider in OPENAI_COMPAT_PROVIDERS and not cfg.compat_key(cfg.provider):
+            label = OPENAI_COMPAT_PROVIDERS[cfg.provider]["label"]
+            return tr("Introduce tu API key de {label} en la pestaña Settings", label=label)
+        return None
+
+    def _start_direct_tool(self, tag: str, arg: str, text: str) -> None:
+        """Orden de un plugin reconocida sin LLM («analiza el SEO», «traduce la página»).
+        Si hay un modelo configurado, el resultado se le pasa para que lo explique."""
+        self._streaming_original_message = text
+        self._agent_steps = 0
+        self._plugin_steps = 1
+        self._agent_cancelled = False
+        self._agent_system_prompt = (SYSTEM_PROMPT_BROWSER + self.assistant_tools.prompt_section()
+                                     + self._browser_state_note())
+        self.session_messages.append({"role": "user", "content": text})
+        # Lo que habría escrito el LLM: así entiende el resultado que se le devuelve
+        self.session_messages.append({"role": "assistant", "content": f"<{tag}>{arg}</{tag}>"})
+        _chat_log.info(tr("Orden directa de plugin: <%s>%s"), tag, arg)
+        if self._ask_confirmation(tag, arg, origin="direct"):
+            return
+        self._run_plugin_tool(tag, arg, use_llm=self._direct_uses_llm(tag, arg))
+
+    def _direct_uses_llm(self, tag: str, arg: str = "") -> bool:
+        return self._llm_missing_message() is None and self.assistant_tools.direct_llm(tag, arg)
+
+    def _ask_confirmation(self, tag: str, arg: str, origin: str = "llm") -> bool:
+        """Si la acción lo requiere, pregunta antes de hacerla y la deja pendiente."""
+        question = self.assistant_tools.question(tag, arg)
+        if not question:
+            return False
+        hint = tr("Di sí o no.")
+        if hint.lower().rstrip(".") not in question.lower():
+            question = question.rstrip() + " " + hint
+        self._pending_confirm = PendingConfirmation(tag, arg, question, origin)
+        self.add_message_to_chat("IA", question, "assistant")
+        self.session_messages.append({"role": "assistant", "content": question})
+        self._restore_send_button()
+        self._stop_activity()
+        self.reply_finished.emit(question)
+        return True
+
+    def _handle_pending_confirmation(self, message: str) -> bool:
+        """Procesa el «sí»/«no» a una acción pendiente. False si el mensaje es otra cosa
+        (entonces la acción se descarta y el mensaje sigue su curso normal)."""
+        pending, self._pending_confirm = self._pending_confirm, None
+        if pending is None or pending.expired():
+            return False
+        answer = parse_confirmation(message)
+        if answer is None:
+            _chat_log.info(tr("Acción pendiente descartada por un mensaje nuevo: <%s>"), pending.tag)
+            return False
+        if not answer:
+            self._notify(tr("De acuerdo, no lo hago."))
+            self.session_messages.append({"role": "user", "content": message})
+            self.session_messages.append({"role": "assistant", "content": tr("Acción cancelada.")})
+            return True
+        self._agent_cancelled = False
+        use_llm = (self._llm_missing_message() is None
+                   and (pending.origin == "llm" or self.assistant_tools.direct_llm(pending.tag, pending.arg)))
+        self._run_plugin_tool(pending.tag, pending.arg, use_llm=use_llm)
+        return True
+
+    def announce(self, text: str) -> None:
+        """Aviso de un plugin para el usuario (se ve en el chat y la voz lo puede leer)."""
+        text = (text or "").strip()
+        if not text:
+            return
+        self.add_message_to_chat("System", text, "assistant")
+        self.announcement.emit(text)
+
+    def cancel_pending_action(self) -> bool:
+        """Descarta la acción que esperaba confirmación (p. ej. al decir «para»)."""
+        had = self._pending_confirm is not None
+        self._pending_confirm = None
+        return had
 
     def _notify(self, message: str, ok: bool = True) -> None:
         """Muestra un aviso en el chat y lo publica para otros componentes (voz)."""
@@ -2616,6 +2744,7 @@ class ChatPanelSafe(BasePanel):
         _chat_log.info(tr("Mensaje recibido (%s): %s"), source, text[:120])
         if self._chat_worker and self._chat_worker.isRunning():
             self._cancel_chat_worker()  # un mensaje nuevo sustituye al que estaba en curso
+        self._pending_source = source
         self.message_input.setPlainText(text)
         self.send_message_safe()
 
@@ -2778,6 +2907,19 @@ class ChatPanelSafe(BasePanel):
             self._notify(msg, ok)
             self.session_messages.append({"role": "user", "content": text})
             self.session_messages.append({"role": "assistant", "content": msg})
+            return True
+
+        # «Ayúdame a rellenar este formulario: me llamo…» (aunque sea largo): primero se leen
+        # los campos de la página y el modelo los rellena todos con una sola orden <page>fill>
+        if (self.page_tools.form_intent(normalized) and self._llm_missing_message() is None
+                and self.assistant_tools.has("page")):
+            self._start_direct_tool("page", "form", text)
+            return True
+
+        # Órdenes de los plugins cargados («analiza el SEO», «exporta la selección a Excel»...)
+        tool = self.assistant_tools.match_direct(text)
+        if tool:
+            self._start_direct_tool(tool[0], tool[1], text)
             return True
 
         if re.match(polite + r"(?:resume(?:me|n)?|resumen\s+de|haz(?:me)?\s+un\s+resumen\s+de|"

@@ -217,6 +217,88 @@ def _normalize_origin(url_str: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Importación CSV (Firefox, Chrome/Edge/Brave/Opera, Safari, Bitwarden...)
+# ---------------------------------------------------------------------------
+
+# Nombres de columna aceptados (en minúsculas) para cada campo
+_CSV_COLUMNS = {
+    "url":      ("url", "login_uri", "website", "web site", "origin", "hostname"),
+    "username": ("username", "login_username", "user", "login", "email"),
+    "password": ("password", "login_password"),
+    "notes":    ("note", "notes"),
+    "created":  ("timecreated",),
+    "changed":  ("timepasswordchanged",),
+}
+_MAX_IMPORT_FILE = 20 * 1024 * 1024
+
+
+def _ms_to_sqlite_ts(value: str):
+    """Milisegundos epoch (Firefox) → 'YYYY-MM-DD HH:MM:SS' UTC, o None."""
+    try:
+        ms = int(value)
+        if ms <= 0:
+            return None
+        return datetime.utcfromtimestamp(ms / 1000).strftime("%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def parse_password_csv(path: str) -> dict:
+    """Lee un CSV de contraseñas exportado por otro navegador.
+
+    Devuelve {"entries": [...], "skipped": n}. Cada entrada lleva url (origen
+    normalizado), username, password, notes, created y changed. Se descartan
+    las filas sin contraseña, sin URL o con URLs que no son http(s) (p. ej.
+    chrome://FirefoxAccounts). Lanza ValueError si el archivo no es válido.
+    """
+    import csv
+    if os.path.getsize(path) > _MAX_IMPORT_FILE:
+        raise ValueError(tr("The file is too large to be a password export."))
+    with open(path, newline="", encoding="utf-8-sig", errors="replace") as fh:
+        reader = csv.reader(fh)
+        header = next(reader, None)
+        if not header:
+            raise ValueError(tr("The file is empty."))
+        cols = {h.strip().lower(): i for i, h in enumerate(header)}
+        idx = {}
+        for field, names in _CSV_COLUMNS.items():
+            idx[field] = next((cols[n] for n in names if n in cols), None)
+        if idx["url"] is None or idx["password"] is None:
+            raise ValueError(tr(
+                "Unrecognized CSV format: the file needs at least the "
+                "'url' and 'password' columns."))
+
+        def cell(row, field):
+            i = idx[field]
+            return row[i] if i is not None and i < len(row) else ""
+
+        entries, skipped = {}, 0
+        for row in reader:
+            if not any(c.strip() for c in row):
+                continue
+            url, password = cell(row, "url").strip(), cell(row, "password")
+            if "://" not in url and url:
+                url = "https://" + url
+            if (not password or not url.lower().startswith(("http://", "https://"))
+                    or len(password) > _MAX_PASSWORD_LEN):
+                skipped += 1
+                continue
+            origin = _normalize_origin(url)
+            if origin.endswith("://"):
+                skipped += 1
+                continue
+            username = cell(row, "username")[:_MAX_USERNAME_LEN]
+            # Si el CSV repite origen+usuario se queda la última fila
+            entries[(origin, username)] = {
+                "url": origin, "username": username, "password": password,
+                "notes": cell(row, "notes"),
+                "created": _ms_to_sqlite_ts(cell(row, "created")),
+                "changed": _ms_to_sqlite_ts(cell(row, "changed")),
+            }
+    return {"entries": list(entries.values()), "skipped": skipped}
+
+
+# ---------------------------------------------------------------------------
 # CredentialReceiver — Python object exposed to JS via QWebChannel
 # ---------------------------------------------------------------------------
 
@@ -1152,8 +1234,9 @@ class PasswordManager(QWidget):
             ("Remove",   self.remove_password),
             ("Generate", self.show_generator),
             ("Exceptions", self.show_never_save_sites),
+            ("Import",   self.import_passwords),
         ]:
-            btn = QPushButton(label)
+            btn = QPushButton(tr(label))
             btn.clicked.connect(slot)
             buttons_layout.addWidget(btn)
         layout.addLayout(buttons_layout)
@@ -1909,6 +1992,79 @@ class PasswordManager(QWidget):
         except Exception as e:
             logger.error(tr("[PasswordManager] Error clearing all passwords: %s"), e)
             return False
+
+    # -----------------------------------------------------------------
+    # Importar desde CSV
+    # -----------------------------------------------------------------
+
+    def import_from_csv(self, path: str) -> dict:
+        """Importa un CSV de otro navegador. Devuelve el resumen.
+
+        {"added", "updated", "unchanged", "skipped"}. Una entrada ya guardada
+        con el mismo origen y usuario se actualiza si la contraseña cambia.
+        Lanza ValueError si el archivo no es válido o el cifrado no funciona.
+        """
+        if self.fernet is None:
+            raise ValueError(tr("Password encryption is not available."))
+        parsed = parse_password_csv(path)
+        summary = {"added": 0, "updated": 0, "unchanged": 0,
+                   "skipped": parsed["skipped"]}
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(self._CREATE_TABLE_SQL)
+            for e in parsed["entries"]:
+                rows = conn.execute(
+                    "SELECT id, password FROM passwords WHERE url=? AND username=?",
+                    (e["url"], e["username"])).fetchall()
+                if any(self._decrypt_password(raw) == e["password"] for _, raw in rows):
+                    summary["unchanged"] += 1
+                    continue
+                enc = self.fernet.encrypt(e["password"].encode()).decode()
+                changed = e["changed"] or datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+                if rows:
+                    conn.execute(
+                        "UPDATE passwords SET password=?, updated_at=? "
+                        "WHERE url=? AND username=?",
+                        (enc, changed, e["url"], e["username"]))
+                    summary["updated"] += 1
+                else:
+                    conn.execute(
+                        "INSERT INTO passwords (url, username, password, notes, "
+                        "created_at, updated_at) VALUES (?,?,?,?,?,?)",
+                        (e["url"], e["username"], enc, e["notes"] or None,
+                         e["created"] or changed, changed))
+                    summary["added"] += 1
+            conn.commit()
+        finally:
+            conn.close()
+        _restrict_permissions(self.db_path)
+        self.load_passwords()
+        logger.info("[PasswordManager] CSV import: %s", summary)
+        return summary
+
+    def import_passwords(self):
+        """Botón «Importar»: elige un CSV y lo importa."""
+        from PySide6.QtWidgets import QFileDialog
+        if not self._require_fernet():
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr("Import passwords"), str(Path.home()),
+            tr("CSV files (*.csv);;All files (*)"))
+        if not path:
+            return
+        try:
+            s = self.import_from_csv(path)
+        except Exception as e:
+            logger.error("[PasswordManager] CSV import failed: %s", e)
+            QMessageBox.warning(self, tr("Import passwords"),
+                                tr("The passwords could not be imported: {error}").format(error=e))
+            return
+        QMessageBox.information(
+            self, tr("Import passwords"),
+            tr("Import finished.\n\nNew: {added}\nUpdated: {updated}\n"
+               "Already saved: {unchanged}\nIgnored (no password or not a web address): {skipped}"
+               "\n\nRemember to delete the CSV file: it contains your passwords unencrypted."
+               ).format(**s))
 
     # -----------------------------------------------------------------
     # "Never for this site"

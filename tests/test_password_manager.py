@@ -911,3 +911,68 @@ def test_dismissed_banner_is_kept_for_key(tmp_path, monkeypatch):
     assert m._unsaved[id(b)]["username"] == "u"
     m._on_url_changed(b, "https://other.com/")
     assert id(b) not in m._unsaved
+
+
+# ---------------------------------------------------------------- importar CSV
+
+FIREFOX_CSV = (
+    '"url","username","password","httpRealm","formActionOrigin","guid",'
+    '"timeCreated","timeLastUsed","timePasswordChanged"\n'
+    '"https://example.com","ana","pw1","","https://example.com","{a}",'
+    '"1775835644444","1775835969345","1775835644444"\n'
+    '"chrome://FirefoxAccounts","x","secret","Firefox Accounts credentials","","{b}","1","1","1"\n'
+    '"https://Sub.Example.org:8443","","pw, ""con"" comas","","","{c}","1","1","1"\n'
+    '"https://nopass.com","bob","","","","{d}","1","1","1"\n'
+)
+
+
+def test_parse_firefox_csv(tmp_path):
+    f = tmp_path / "ff.csv"
+    f.write_text(FIREFOX_CSV, encoding="utf-8")
+    r = pm.parse_password_csv(str(f))
+    assert r["skipped"] == 2
+    got = {(e["url"], e["username"]): e for e in r["entries"]}
+    assert got[("https://example.com", "ana")]["password"] == "pw1"
+    assert got[("https://example.com", "ana")]["created"] == "2026-04-10 15:40:44"
+    assert ("https://sub.example.org:8443", "") in got
+
+
+def test_parse_chrome_csv_with_bom(tmp_path):
+    f = tmp_path / "chrome.csv"
+    f.write_bytes("﻿name,url,username,password,note\n"
+                  "ex,https://ex.com/login,u,p,hola\n".encode("utf-8"))
+    (e,) = pm.parse_password_csv(str(f))["entries"]
+    assert (e["url"], e["username"], e["password"], e["notes"]) == \
+        ("https://ex.com", "u", "p", "hola")
+
+
+def test_parse_rejects_unknown_format(tmp_path):
+    f = tmp_path / "x.csv"
+    f.write_text("a,b\n1,2\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        pm.parse_password_csv(str(f))
+
+
+def test_import_from_csv(tmp_path):
+    m = make_pm(tmp_path)
+    m.save_password("https://example.com", "ana", "old")
+    f = tmp_path / "ff.csv"
+    f.write_text(FIREFOX_CSV, encoding="utf-8")
+    s = m.import_from_csv(str(f))
+    assert s == {"added": 1, "updated": 1, "unchanged": 0, "skipped": 2}
+    assert m.get_password("https://example.com", "ana") == "pw1"
+    assert m.get_credentials_for_origin("https://sub.example.org:8443")[0]["password"] == 'pw, "con" comas'
+    # Segunda importación: nada nuevo
+    assert m.import_from_csv(str(f))["unchanged"] == 2
+    assert m.passwords_list.count() == 2
+    raw = sqlite3.connect(m.db_path).execute("SELECT password FROM passwords").fetchall()
+    assert all(not r[0].startswith("pw") for r in raw)  # cifradas
+
+
+def test_import_user_firefox_export(tmp_path):
+    real = os.path.expanduser("~/Documentos/passwords2.csv")
+    if not os.path.exists(real):
+        pytest.skip("sin CSV de ejemplo")
+    m = make_pm(tmp_path)
+    s = m.import_from_csv(real)
+    assert s["added"] > 0 and s["added"] + s["updated"] + s["unchanged"] + s["skipped"] > 0

@@ -46,12 +46,13 @@ PLUGIN_IDS = {"scrape": "scraping", "seo": "seo_analyzer", "office": "office_sui
 PLUGIN_NAMES = {"scrape": "Scraping", "seo": "SEO Analyzer", "office": "Katphi Office"}
 # Órdenes que puede escribir el LLM (cada una es un método _<etiqueta>_<orden>)
 COMMANDS = {
-    "scrape": ("patterns", "pattern", "select", "show", "clear", "export"),
+    "scrape": ("products", "patterns", "pattern", "select", "show", "clear", "export"),
     "seo": ("analyze", "keywords", "report", "export"),
     "office": ("sheet", "read"),
 }
 
 HTML_TIMEOUT_MS = 8000
+LIVE_EXTRACT_TIMEOUT_MS = 10000   # extracción en la página viva (cientos de tarjetas)
 # Formatos del informe SEO (plugin 1.1.0) y alias que puede escribir el LLM
 SEO_REPORT_FORMATS = ("pdf", "docx", "html", "xlsx", "md", "json", "csv")
 _FORMAT_ALIASES = {"word": "docx", "doc": "docx", "excel": "xlsx", "xls": "xlsx", "markdown": "md",
@@ -66,11 +67,13 @@ Premium plugins you can use (the user has them installed). Write the tag and one
 PROMPT_SECTIONS = {
     "scrape": """
 Scraping plugin (extract data from the current page):
+- <scrape>products excel</scrape> (or csv, json) does everything in one step: finds the products (or results, cards...) of the page, selects ALL of them with their links, prices and images, and saves them to a file in Downloads (spreadsheets are opened for the user). Use it whenever the user asks to extract, save or export the products of the page, with or without links.
 - <scrape>patterns</scrape> detects repeated lists, cards and tables (products, results, articles...) and returns them numbered with their CSS selector.
 - <scrape>pattern N</scrape> selects every element of pattern N; <scrape>select CSS</scrape> selects the elements of a CSS selector. Both return the selected rows.
 - <scrape>show</scrape> shows the current selection; <scrape>clear</scrape> empties it.
-- <scrape>export csv</scrape> (or excel, json) saves the selection to a file; the user chooses where.
-- To extract data, first use <scrape>patterns</scrape>, choose the pattern that matches what the user wants, then <scrape>pattern N</scrape>. Never invent data: report only what the plugin returns.""",
+- <scrape>export csv</scrape> (or excel, json) saves the selection to a file in the Downloads folder (spreadsheets are opened for the user).
+- To extract data, first use <scrape>patterns</scrape>, choose the pattern that matches what the user wants, then <scrape>pattern N</scrape>. Never invent data: report only what the plugin returns.
+- To save scraped data to a file or spreadsheet use <scrape>export excel</scrape> or <office>sheet scraping</office>. NEVER copy the scraped rows into a markdown table yourself: you only see the first rows, shortened.""",
     "seo": """
 SEO Analyzer plugin (audits the current page):
 - <seo>analyze</seo> analyzes the current page and returns the score, problems, recommendations and main keywords.
@@ -88,6 +91,53 @@ Katphi Office plugin (spreadsheets and documents):
 | A | 999 | 1,2 |
 </office>
 - <office>read</office> reads the spreadsheet, document or PDF open in the current tab so you can summarize or analyze it."""),
+}
+
+_PAGE = r"(?: (?:de|en) (?:la|esta) (?:pagina|web))?"
+_FORMATS_RE = r"(pdf|word|docx|excel|xlsx|html|markdown|json|csv)"
+# Órdenes que se reconocen sin LLM (texto normalizado: minúsculas y sin acentos).
+# Funcionan escritas o por voz, también sin ningún modelo de IA configurado.
+_PRODUCTS_WHAT = (r"(?:todos |todas )?(?:los |las )?(?:enlaces (?:de |a )(?:los |las )?)?"
+                  r"(?:productos|articulos|resultados|ofertas|anuncios|items|elementos)")
+
+
+def _products_arg(match) -> str:
+    """Formato pedido en la frase («... en csv», «una hoja XLSX»); por defecto, Excel."""
+    text = match.string
+    if re.search(r"\bcsv\b", text):
+        return "products csv"
+    if re.search(r"\bjson\b", text):
+        return "products json"
+    return "products excel"
+
+
+DIRECT_COMMANDS = {
+    "scrape": [
+        # «extrae todos los productos de esta página y guárdalos en una hoja XLSX»,
+        # «saca los enlaces de los productos», «exporta los productos a csv»...
+        (r"(?:extrae|extraeme|extraer|saca|sacame|recoge|recogeme|obten|obtenme|copia|copiame|"
+         r"exporta|exportame|guarda|guardame|descarga|descargame|scrapea)"
+         r" " + _PRODUCTS_WHAT + r"(?:\b.*)?", _products_arg),
+        (r"(?:detecta|busca|encuentra|muestrame)(?: los)? patrones" + _PAGE, "patterns"),
+        (r"(?:exporta|guarda|descarga)(?:me)? (?:la seleccion|los datos|lo seleccionado|los productos|"
+         r"los elementos)(?: (?:a|en|como))?(?: un)?(?: archivo)? (csv|excel|json)", "export {}"),
+        (r"(?:vacia|borra|limpia|quita) la seleccion", "clear"),
+        (r"(?:que hay en la seleccion|muestra(?:me)? la seleccion|cuantos elementos (?:hay|tengo) "
+         r"seleccionados)", "show"),
+    ],
+    "seo": [
+        (r"(?:analiza|analizame|revisa|audita|comprueba|examina)(?: el)? seo" + _PAGE, "analyze"),
+        (r"(?:haz|hazme|crea|creame|genera|generame|exporta|dame|saca|sacame)(?: el| un)? informe"
+         r"(?: de)?(?: seo)?" + _PAGE + r"(?: (?:en|a|como))? " + _FORMATS_RE, "report {}"),
+        (r"(?:que |cuales son las |dime las |dame las )?palabras clave" + _PAGE, "keywords"),
+    ],
+    "office": [
+        (r"(?:pon|mete|pasa|guarda)(?:me)? (?:los datos|la seleccion|lo seleccionado|los productos)"
+         r"(?: extraidos)? en una hoja(?: de calculo)?", "sheet scraping"),
+        (r"(?:pon|mete|pasa|guarda)(?:me)? el (?:analisis|informe)(?: seo)? en una hoja(?: de calculo)?",
+         "sheet seo"),
+        (r"(?:lee|leeme|resume|resumeme)(?: este| el)? (?:documento|pdf|hoja(?: de calculo)?)", "read"),
+    ],
 }
 
 
@@ -185,6 +235,70 @@ def _pattern_samples(p: dict, soup=None) -> List[str]:
     return [s.get("text", "") for s in samples[:2]]
 
 
+_PRICE_RE = re.compile(r"(?:[$€£¥]\s?\d[\d.,]*|\d[\d.,]*\s?(?:€|EUR|USD|US\$|\$|£))")
+# Tarjetas de producto de tiendas conocidas, por si el detector no las encuentra
+KNOWN_PRODUCT_SELECTORS = (
+    'div[data-component-type="s-search-result"]',      # Amazon (búsqueda)
+    "li.s-item", "li.s-card",                          # eBay
+    "[data-testid='product-card']", "[data-test='product-card']",
+    "[itemtype*='schema.org/Product']",
+    "li.product", "div.product-card", "article.product",
+)
+
+
+def _product_score(elements) -> float:
+    """Cuánto se parecen unos elementos a una lista de productos (0 = nada).
+
+    Cuenta sobre todos los elementos y premia las tarjetas completas (enlace, precio e
+    imagen juntos): así gana la tarjeta entera frente a sus trozos interiores (la foto
+    por un lado y el título con el precio por otro), que darían filas partidas."""
+    n = len(elements)
+    if n < 3:
+        return 0.0
+    elements = elements[:300]
+    ids = {id(el) for el in elements}
+    nested = sum(any(id(p) in ids for p in el.parents) for el in elements)
+    if nested > len(elements) * 0.2:
+        return 0.0                       # unos dentro de otros: no son tarjetas hermanas
+    total, priced = 0.0, 0
+    lengths = 0
+    for el in elements:
+        text = el.get_text(" ", strip=True)
+        lengths += len(text)
+        price = bool(_PRICE_RE.search(text))
+        link = bool(el.name == "a" and el.get("href") or el.find("a", href=True))
+        image = bool(el.name == "img" or el.find("img"))
+        priced += price
+        total += link + 2 * price + 0.5 * image + (4 if price and link and image else 0)
+    if lengths / len(elements) < 15:
+        return 0.0                       # trozos sueltos (solo precios, solo estrellas...)
+    if priced < len(elements) * 0.3 and total < len(elements) * 1.4:
+        return 0.0                       # ni precios ni enlaces con imagen: no son productos
+    return total
+
+
+def pick_product_selector(patterns: list, soup) -> str:
+    """El selector que mejor recoge los productos de la página: entre los patrones del
+    detector y las tarjetas de tiendas conocidas, el que más productos con precio,
+    enlace e imagen encuentra."""
+    candidates = [effective_pattern_selector(p) for p in patterns or []]
+    candidates += list(KNOWN_PRODUCT_SELECTORS)
+    best, best_score = "", 0.0
+    seen = set()
+    for selector in candidates:
+        if not selector or selector in seen:
+            continue
+        seen.add(selector)
+        try:
+            elements = soup.select(selector)
+        except Exception:
+            continue
+        score = _product_score(elements)
+        if score > best_score:
+            best, best_score = selector, score
+    return best
+
+
 class PluginTools(QObject):
     """Ejecuta las etiquetas <scrape>, <seo> y <office> del asistente."""
 
@@ -207,6 +321,22 @@ class PluginTools(QObject):
     def available(self) -> List[str]:
         """Etiquetas cuyos plugins están cargados (y por tanto con licencia)."""
         return [tag for tag in TAGS if self._plugin_loaded(PLUGIN_IDS[tag])]
+
+    def assistant_specs(self) -> list:
+        """Las herramientas de los plugins cargados, para el registro del asistente."""
+        from assistant_tools import make_spec
+        specs = []
+        for tag in self.available():
+            spec = make_spec({
+                "tag": tag,
+                "name": PLUGIN_NAMES[tag],
+                "prompt": PROMPT_SECTIONS[tag],
+                "run": (lambda arg, done, t=tag: self.run(t, arg, done)),
+                "direct": DIRECT_COMMANDS.get(tag, []),
+            }, PLUGIN_IDS[tag])
+            if spec is not None:
+                specs.append(spec)
+        return specs
 
     def prompt_section(self) -> str:
         tags = self.available()
@@ -336,7 +466,94 @@ class PluginTools(QObject):
         for r in rows[:MAX_ROWS_FOR_LLM]:
             lines.append(f"{r['n']}. " + " | ".join(
                 f"{c}: {_short(r[c], 80 if c != 'enlace' else 120)}" for c in columns if r.get(c)))
+        lines.append(tr("Para guardar TODOS los elementos en un archivo usa <scrape>export excel</scrape> "
+                        "(o csv, json); no copies estas filas en una tabla."))
         return "\n".join(lines)
+
+    def _scrape_products(self, value: str, done: Done) -> None:
+        """Todo en uno: detecta los productos, los selecciona todos y los guarda."""
+        fmt = (value or "excel").split()[0].lower()
+        if fmt in ("xlsx", "xls", "hoja", "sheet", "spreadsheet"):
+            fmt = "excel"
+        if fmt not in ("excel", "csv", "json"):
+            done(False, tr("Formato no válido: {value}", value=value), "")
+            return
+
+        def then(browser, html, url):
+            integration, panel = self._scraping_load(browser, html, url)
+            patterns = []
+            if hasattr(integration, "detect_dom_patterns"):
+                result = integration.detect_dom_patterns() or {}
+                patterns = [p for p in result.get("patterns", []) if effective_pattern_selector(p)]
+            from bs4 import BeautifulSoup
+            soup = BeautifulSoup(html, "html.parser")
+            selector = pick_product_selector(patterns, soup)
+            if not selector:
+                done(False, tr("No he encontrado productos en esta página."),
+                     tr("[Plugin Scraping] No se han encontrado productos ni tarjetas repetidas. "
+                        "Prueba <scrape>patterns</scrape> o pregunta al usuario qué datos quiere."))
+                return
+            self._select_products(browser, integration, panel, selector, fmt, done)
+        self._with_page_html(done, then)
+
+    def _select_products(self, browser, integration, panel, selector: str, fmt: str, done: Done) -> None:
+        """Selecciona todos los productos y los exporta. Primero con el mismo motor que la
+        selección interactiva, en la página viva (ve la foto que se muestra, fondos CSS y
+        enlaces ya resueltos); si no responde, analizando el HTML."""
+        state = {"finished": False}
+
+        def finish(count, how):
+            try:
+                panel.update_selected_list()
+            except Exception:
+                pass
+            self._show_panel("scraping_panel", "scraping_dock")
+            logger.info("Productos seleccionados por el asistente (%s): %s (%s)", how, selector, count)
+            if (fmt == "excel" and not hasattr(integration, "export_selected_data")
+                    and self._plugin_loaded("office_suite")):
+                self._office_sheet("scraping", "", done)   # plugin antiguo: sin diálogo
+            else:
+                self._scrape_export(fmt, done)
+
+        def from_html():
+            integration.clear_selected_elements()
+            added = integration.add_element_by_selector(selector)
+            if "error" in added or not integration.get_selected_elements():
+                done(False, tr("No he podido seleccionar los productos de esta página."),
+                     tr("[Plugin Scraping] {value}. Prueba <scrape>patterns</scrape>.",
+                        value=added.get("error", "")))
+                return
+            finish(len(integration.get_selected_elements()), "html")
+
+        def on_live(elements):
+            if state["finished"]:
+                return
+            state["finished"] = True
+            if not elements:
+                from_html()
+                return
+            try:
+                integration.clear_selected_elements()
+                for element in elements:
+                    integration.add_selected_element(element)
+            except Exception:
+                logger.exception("No se pudieron añadir los elementos de la página viva")
+                from_html()
+                return
+            finish(len(elements), "live")
+
+        live = getattr(panel, "extract_selector_live", None)
+        if callable(live):
+            try:
+                started = live(selector, on_live, browser=browser)
+            except Exception:
+                logger.exception("Extracción en la página viva fallida")
+                started = False
+            if started:
+                QTimer.singleShot(LIVE_EXTRACT_TIMEOUT_MS, lambda: on_live(None))
+                return
+        state["finished"] = True
+        from_html()
 
     def _scrape_patterns(self, _value: str, done: Done) -> None:
         def then(browser, html, url):
@@ -388,19 +605,52 @@ class PluginTools(QObject):
 
         def then(browser, html, url):
             integration, panel = self._scraping_load(browser, html, url)
-            result = integration.add_element_by_selector(selector)
-            if "error" in result:
-                done(False, tr("Scraping: ningún elemento coincide con {selector}", selector=selector),
-                     tr("[Plugin Scraping] {value}. Prueba otro patrón o selector.", value=result['error']))
-                return
-            try:
-                panel.update_selected_list()
-            except Exception:
-                pass
-            self._show_panel("scraping_panel", "scraping_dock")
-            added = result.get("elements_added", 0)
-            done(True, tr("Scraping: {added} elementos añadidos a la selección.", added=added),
-                 self._selection_feedback(integration, tr("[Plugin Scraping] Añadidos {added} elementos con el selector {selector}.", added=added, selector=selector)))
+            state = {"finished": False}
+
+            def report(added):
+                try:
+                    panel.update_selected_list()
+                except Exception:
+                    pass
+                self._show_panel("scraping_panel", "scraping_dock")
+                done(True, tr("Scraping: {added} elementos añadidos a la selección.", added=added),
+                     self._selection_feedback(integration, tr("[Plugin Scraping] Añadidos {added} elementos con el selector {selector}.", added=added, selector=selector)))
+
+            def from_html():
+                result = integration.add_element_by_selector(selector)
+                if "error" in result:
+                    done(False, tr("Scraping: ningún elemento coincide con {selector}", selector=selector),
+                         tr("[Plugin Scraping] {value}. Prueba otro patrón o selector.", value=result['error']))
+                    return
+                report(result.get("elements_added", 0))
+
+            def on_live(elements):
+                # Mismo motor que la selección interactiva (fotos y enlaces de la página viva)
+                if state["finished"]:
+                    return
+                state["finished"] = True
+                if not elements:
+                    from_html()
+                    return
+                try:
+                    for element in elements:
+                        integration.add_selected_element(element)
+                except Exception:
+                    logger.exception("No se pudieron añadir los elementos de la página viva")
+                    from_html()
+                    return
+                report(len(elements))
+
+            live = getattr(panel, "extract_selector_live", None)
+            if callable(live):
+                try:
+                    if live(selector, on_live, browser=browser):
+                        QTimer.singleShot(LIVE_EXTRACT_TIMEOUT_MS, lambda: on_live(None))
+                        return
+                except Exception:
+                    logger.exception("Extracción en la página viva fallida")
+            state["finished"] = True
+            from_html()
         self._with_page_html(done, then)
 
     def _scrape_show(self, _value: str, done: Done) -> None:
@@ -429,10 +679,38 @@ class PluginTools(QObject):
             done(False, tr("No hay nada seleccionado para exportar."),
                  tr("[Navegador] La selección está vacía; primero hay que seleccionar datos."))
             return
-        self._show_panel("scraping_panel", "scraping_dock")
-        panel.export_format.setCurrentText(fmt)
-        panel.run_export()   # el usuario elige dónde guardar
-        done(True, tr("Scraping: exportación a {fmt} lanzada.", fmt=fmt), "")
+        if not hasattr(integration, "export_selected_data"):
+            # Plugin antiguo: solo exporta con su diálogo
+            self._show_panel("scraping_panel", "scraping_dock")
+            panel.export_format.setCurrentText(fmt)
+            panel.run_export()   # el usuario elige dónde guardar
+            done(True, tr("Scraping: exportación a {fmt} lanzada.", fmt=fmt), "")
+            return
+        # Sin diálogos: a Descargas, como el informe SEO (se puede usar solo con la voz)
+        key = {"CSV": "csv", "Excel": "excel", "JSON": "json", "YAML": "yaml"}[fmt]
+        ext = {"csv": "csv", "excel": "xlsx", "json": "json", "yaml": "yaml"}[key]
+        path = self._unique_path("katphi_datos", ext)
+
+        def export():
+            return integration.export_selected_data(key, filepath=path, download_images=(key == "excel"))
+
+        def on_result(result, error):
+            if error or not isinstance(result, dict) or "error" in result:
+                reason = error or (result.get("error") if isinstance(result, dict) else "") \
+                    or tr("sin resultado")
+                done(False, tr("No se pudo exportar: {e}", e=reason),
+                     tr("[Navegador] La exportación falló: {e}. Explícaselo al usuario.", e=reason))
+                return
+            saved = result.get("filename") or path
+            count = result.get("elements_exported", 0)
+            opened = self._open_file(saved, "xlsx" if ext == "xlsx" else ext)
+            name = os.path.basename(saved)
+            where = tr("y abierto") if opened else tr("en {value}", value=os.path.dirname(saved))
+            logger.info(tr("Datos de scraping exportados por el asistente: %s"), saved)
+            done(True, tr("Scraping: {count} elementos exportados a «{name}», guardado {where}.",
+                          count=count, name=name, where=where), "")
+
+        self._run_in_thread(export, on_result)
 
     # ── SEO ────────────────────────────────────────────────────────────────
 

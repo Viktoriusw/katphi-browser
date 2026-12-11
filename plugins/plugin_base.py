@@ -262,6 +262,19 @@ class PluginBase(ABC):
         """
 
         return []
+    def get_assistant_tools(self) -> list:
+        """
+        Herramientas que el asistente de IA (y el control por voz) puede usar.
+
+        Cada elemento es un diccionario con "tag", "name", "prompt", "run" y,
+        opcionalmente, "confirm" y "direct". El formato completo está descrito en
+        assistant_tools.py. Por defecto un plugin no ofrece ninguna.
+
+        Returns:
+            list: lista de diccionarios de herramienta
+        """
+
+        return []
     def save_config(self, config: Dict[str, Any]):
         """Save plugin configuration"""
 

@@ -140,6 +140,9 @@ class FakeIntegration:
     def get_selected_elements(self):
         return self.selected
 
+    def add_selected_element(self, element):
+        self.selected.append(element)
+
     def clear_selected_elements(self):
         self.selected.clear()
 
@@ -503,3 +506,137 @@ def test_seo_analysis_feedback_mentions_report(qapp):
 def test_prompt_mentions_report_formats():
     tools, _ = make_tools(["seo_analyzer"])
     assert "<seo>report pdf</seo>" in tools.prompt_section()
+
+
+# ── «Extrae todos los productos» en un solo paso ────────────────────────────
+
+AMAZON_LIKE = "<html><body><div class='s-main-slot'>" + "".join(
+    f"<div data-component-type='s-search-result' data-asin='B0{i}'>"
+    f"<a href='/dp/B0{i}'><img src='/img/{i}.jpg'></a>"
+    f"<h2><a href='/dp/B0{i}'><span>Nike Zapatilla modelo {i}</span></a></h2>"
+    f"<span class='a-price'><span class='a-offscreen'>EUR {40 + i},99</span></span>"
+    f"<span class='a-icon-alt'>4,5 de 5 estrellas</span></div>"
+    for i in range(1, 49)) + "</div><ul class='nav'>" + "".join(
+    f"<li><a href='/c/{i}'>Categoría {i}</a></li>" for i in range(1, 20)) + "</ul></body></html>"
+
+
+def test_pick_product_selector_prefers_product_cards():
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(AMAZON_LIKE, "html.parser")
+    nav = {"type": "lists", "items_count": 19, "selectors": {"recommended": "ul.nav > li"}}
+    prices = {"type": "lists", "items_count": 48, "selectors": {"recommended": "span.a-price"}}
+    # El detector no encuentra las tarjetas: se usan las de tiendas conocidas
+    assert PT.pick_product_selector([nav, prices], soup) == 'div[data-component-type="s-search-result"]'
+    cards = {"type": "cards", "elements_count": 48,
+             "selectors": {"recommended": "div[data-asin]"}}
+    assert PT.pick_product_selector([nav, prices, cards], soup) in (
+        "div[data-asin]", 'div[data-component-type="s-search-result"]')
+    assert PT.pick_product_selector([nav], BeautifulSoup("<p>hola</p>", "html.parser")) == ""
+
+
+class ProductsIntegration(FakeIntegration):
+    def add_element_by_selector(self, selector):
+        if selector != 'div[data-component-type="s-search-result"]':
+            return {"error": "no"}
+        for i in range(1, 49):
+            self.selected.append({"product_title": f"Nike {i}", "product_price": f"{40 + i},99"})
+        return {"success": True, "elements_added": 48}
+
+    def export_selected_data(self, format_type, filepath=None, download_images=True, **kw):
+        self.exported = (format_type, filepath)
+        return {"filename": filepath, "elements_exported": len(self.selected)}
+
+
+def test_scrape_products_selects_all_and_exports(office_tools, qapp):
+    tools, main, opened = office_tools(["scraping"])
+    main.tab_manager = FakeTabManager(FakeBrowser("https://www.amazon.es/s?k=nike", AMAZON_LIKE))
+    main.scraping_integration = ProductsIntegration()
+    main.scraping_integration.patterns = []
+    main.scraping_integration.selected.append({"product_title": "viejo", "product_price": ""})
+    tools._open_file = lambda path, fmt: True
+    ok, msg, feedback = run(tools, "scrape", "products excel", qapp)
+    assert ok and "48" in msg and feedback == ""
+    assert len(main.scraping_integration.selected) == 48          # la selección anterior se vacía
+    fmt, path = main.scraping_integration.exported
+    assert fmt == "excel" and path.endswith(".xlsx")
+
+
+def test_scrape_products_without_products():
+    tools, _ = make_tools(["scraping"], html="<html><p>Hola</p></html>")
+    tools._scraping()[0].patterns = []
+    ok, msg, _ = run(tools, "scrape", "products")
+    assert not ok and "productos" in msg
+
+
+def test_products_voice_phrases_are_direct_commands():
+    import assistant_tools as AT
+    spec = AT.make_spec({"tag": "scrape", "name": "Scraping", "prompt": "", "run": lambda a, d: None,
+                         "direct": PT.DIRECT_COMMANDS["scrape"]}, "scraping")
+    reg = AT.AssistantToolRegistry.__new__(AT.AssistantToolRegistry)
+    reg.specs = lambda: {"scrape": spec}
+    for phrase in ("extrae todos los productos de esta página y guárdalos en una hoja de cálculo XLXS",
+                   "Extrae todos los productos de esta página, incluidos todos los enlaces.",
+                   "extrae todos los enlaces de los productos de esta página"):
+        assert reg.match_direct(phrase) == ("scrape", "products excel"), phrase
+    assert reg.match_direct("saca los productos en CSV") == ("scrape", "products csv")
+    assert reg.match_direct("exporta la selección a csv") == ("scrape", "export csv")
+
+
+def test_prompt_forbids_retyping_scraped_rows():
+    assert "<scrape>products excel</scrape>" in PT.PROMPT_SECTIONS["scrape"]
+    assert "NEVER copy the scraped rows" in PT.PROMPT_SECTIONS["scrape"]
+
+
+class LivePanel(FakeScrapingPanel):
+    """Panel con el motor de la selección interactiva (página viva)."""
+    def __init__(self, answer):
+        super().__init__()
+        self.answer, self.calls = answer, []
+
+    def extract_selector_live(self, selector, callback, browser=None, limit=1000):
+        self.calls.append(selector)
+        if self.answer == "nunca":
+            return True                     # la página no responde: tiempo de espera
+        callback(self.answer)
+        return True
+
+
+def _products_setup(office_tools, answer):
+    tools, main, _ = office_tools(["scraping"])
+    main.tab_manager = FakeTabManager(FakeBrowser("https://www.amazon.es/s?k=nike", AMAZON_LIKE))
+    main.scraping_integration = ProductsIntegration()
+    main.scraping_integration.patterns = []
+    main.scraping_panel = LivePanel(answer)
+    tools._open_file = lambda path, fmt: True
+    return tools, main
+
+
+def test_scrape_products_uses_live_page_engine(office_tools, qapp):
+    live = [{"product_title": f"Vivo {i}", "product_image": f"https://img/{i}.jpg",
+             "product_link": f"https://www.amazon.es/dp/{i}"} for i in range(5)]
+    tools, main = _products_setup(office_tools, live)
+    ok, msg, _ = run(tools, "scrape", "products excel", qapp)
+    assert ok and main.scraping_panel.calls == ['div[data-component-type="s-search-result"]']
+    assert [e["product_title"] for e in main.scraping_integration.selected] == [f"Vivo {i}" for i in range(5)]
+
+
+def test_scrape_products_falls_back_to_html(office_tools, qapp):
+    tools, main = _products_setup(office_tools, None)      # el motor vivo falla
+    ok, _, _ = run(tools, "scrape", "products excel", qapp)
+    assert ok and len(main.scraping_integration.selected) == 48
+
+
+def test_scrape_products_live_timeout(office_tools, qapp, monkeypatch):
+    monkeypatch.setattr(PT, "LIVE_EXTRACT_TIMEOUT_MS", 50)
+    import time
+    tools, main = _products_setup(office_tools, "nunca")
+    out = []
+    tools.run("scrape", "products excel", lambda *r: out.append(r))
+    t = time.time()
+    while not out and time.time() - t < 5:
+        qapp.processEvents()
+        for th in list(tools._threads):
+            th.wait(20)
+        time.sleep(0.01)
+    ok = out and out[0][0]
+    assert ok and len(main.scraping_integration.selected) == 48
