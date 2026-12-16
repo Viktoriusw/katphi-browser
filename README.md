@@ -153,6 +153,28 @@ La configuración por defecto funciona sin cambios. Para personalizarla, copia
 
 ## Plugins
 
+Katphi Browser es **completamente de código abierto**: el navegador y todos sus plugins. Cada
+plugin tiene su propio repositorio, con licencia MIT:
+
+| Plugin | Qué hace |
+|---|---|
+| [Advanced Scraping](https://github.com/Viktoriusw/plugin-katphi-scraping) | Extracción de datos, productos y exportación a CSV, Excel y JSON |
+| [SEO Analyzer Pro](https://github.com/Viktoriusw/plugin-katphi-seo-analyzer) | Análisis SEO de la página e informe completo |
+| [AI Live IDE](https://github.com/Viktoriusw/plugin-katphi-ai-live-ide) | Desarrollo web con IA y vista previa en directo |
+| [Katphi Office](https://github.com/Viktoriusw/plugin-katphi-office-suite) | Suite ofimática: documentos, hojas de cálculo y presentaciones |
+| [Katphi Office (visor)](https://github.com/Viktoriusw/plugin-katphi-office-viewer) | Abre PDF, Word, OpenDocument y hojas de cálculo en una pestaña |
+| [Containers](https://github.com/Viktoriusw/plugin-katphi-containers) | Pestañas aisladas con cookies y sesiones separadas |
+| [Katphi Sync](https://github.com/Viktoriusw/plugin-katphi-sync) | Sincronización cifrada entre dispositivos |
+| [Proxy Management](https://github.com/Viktoriusw/plugin-katphi-proxy) | Gestión de proxies |
+| [Pentesting Suite](https://github.com/Viktoriusw/plugin-katphi-pentesting-tool) | Herramientas de auditoría web |
+| [Katphi AdBlock](https://github.com/Viktoriusw/plugin-katphi-adblock) | Bloqueo de anuncios y rastreadores |
+| [Katphi Translator](https://github.com/Viktoriusw/plugin-katphi-translator) | Traducción local de páginas, sin enviar el texto a nadie |
+| [Control por voz](https://github.com/Viktoriusw/plugin-katphi-voice-control) | Habla con el asistente de IA |
+| [Split View](https://github.com/Viktoriusw/plugin-katphi-split-view) | Dos páginas lado a lado |
+| [Custom Themes](https://github.com/Viktoriusw/plugin-katphi-themes) | Temas personalizados |
+| [Katphi Net (TV, Chat y Files)](https://github.com/Viktoriusw/katphi-net) | Red P2P sobre Tor: TV en directo, mensajería y archivos |
+
+Todos llevan el tema [`katphi-plugin`](https://github.com/topics/katphi-plugin) en GitHub.
 Para crear tus propios plugins consulta la
 [guía de desarrollo de plugins](docs/plugin-development-guide.md).
 
