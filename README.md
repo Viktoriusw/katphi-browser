@@ -45,9 +45,9 @@ En macOS puede ejecutarse desde el código fuente (ver abajo).
 - **Gestor de contraseñas** cifrado localmente y generador de contraseñas.
 - **Temas** claro y oscuro, y scripts de usuario.
 - **Plugins**: el navegador incluye el sistema de plugins; los plugins se instalan
-  desde la tienda integrada. Hay plugins gratuitos (Custom Themes, Split View) y de
-  pago (SEO Analyzer, Advanced Scraping, Proxy, AI Live IDE), que requieren una
-  cuenta en [katphi.com](https://katphi.com).
+  desde la tienda integrada. **Todos los plugins son gratuitos y de código abierto**
+  (Advanced Scraping, SEO Analyzer, AI Live IDE, Katphi Office, Containers, Sync,
+  Proxy, Custom Themes, Split View…): ver [Plugins](#plugins).
 
 ## Ejecutar desde el código fuente
 
